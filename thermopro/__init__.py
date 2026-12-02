@@ -26,7 +26,7 @@ from pandas import DataFrame
 
 import thermopro
 from thermopro.constants import COLUMNS, THERMO_PRO_SCAN_OUTPUT_JSON_FILE, LOG_PATH, HOME_PATH, TIMEOUT, \
-    POIDS_PRESSION_PATH, SENSORS_OUTPUT_JSON_FILE, DAYS_PER_MONTH, RTL_433_EXE_PATH, OUTPUT_RTL_433_FILE, BKP_SCRIPTS, \
+    POIDS_PRESSION_PATH, DAYS_PER_MONTH, RTL_433_EXE_PATH, OUTPUT_RTL_433_FILE, BKP_SCRIPTS, \
     CLOUD_PATHS, ROBOCOPY_RETURNCODES, BKP_PATH, BKP_DAYS, GOOGLE_EMAIL, GOOGLE_APP_PWD, SMTP_SERVER, SMTP_PORT
 
 sensors: dict[str, dict[str, list[str]] | dict[str, str | None]]
@@ -123,69 +123,6 @@ def get_sensors() -> dict[str, dict[str, list[str]] | dict[str, str | None]]:
     return sensors
 
 
-def save_sensors(now: datetime, sensors: dict[str, int | float | datetime]) -> None:
-    try:
-        sensors['time'] = now
-        df_sensors: DataFrame = pd.DataFrame([sensors])
-        df_sensors = df_sensors.astype({'time': 'datetime64[ns]'})
-
-        df_in: DataFrame | None = load_sensors()
-        if df_in is not None:
-            df_in = pd.concat([df_in, df_sensors], ignore_index=True)
-
-            df_in = df_in[['time'] + [c for c in sorted(df_in.columns) if c != 'time']]
-
-            df_in.to_json(SENSORS_OUTPUT_JSON_FILE, orient='records', indent=4, date_format='iso',
-                          compression={
-                              'method': 'zip',
-                              'compression': zipfile.ZIP_LZMA,
-                              'compresslevel': 9
-                          })
-
-            show_df(df_in, title='save_sensors', max_rows=10)
-            log.info(f'File of Sensors "{SENSORS_OUTPUT_JSON_FILE}" is saved.')
-        else:
-            log.warning('df_in is None')
-    except Exception as ex:
-        log.error(ex)
-        log.error(traceback.format_exc())
-
-
-def load_sensors() -> DataFrame | None:
-    df_in: DataFrame | None = None
-    try:
-        if os.path.exists(SENSORS_OUTPUT_JSON_FILE):
-            df_in: DataFrame = pd.read_json(SENSORS_OUTPUT_JSON_FILE, compression='zip')
-
-        sensor_list: list[str] = []
-        for freq in get_sensors():
-            for name in get_sensors()[freq]['sensors']:
-                for loc in ['ext', 'int']:
-                    for tp in ['temp', 'humidity']:
-                        sensor_list.append(f'{loc}_{tp}_{name}')
-        sensor_list = ['time'] + sorted(sensor_list)
-
-        if df_in is None:
-            df_in = pd.DataFrame(columns=sensor_list)
-
-        df_in = df_in[sensor_list]
-        for sensor in sensor_list:
-            if 'time' != sensor:
-                if "_humidity_" in sensor:
-                    df_in = df_in.astype({sensor: 'Int64'})
-                if "_temp_" in sensor:
-                    df_in = df_in.astype({sensor: 'float64'})
-            else:
-                df_in = df_in.astype({sensor: 'datetime64[ns]'})
-        df_in = df_in[sensor_list]
-    except Exception as ex:
-        log.error(' NOT JSON sensors saved '.center(100, '*'))
-        log.error(ex)
-        log.error(traceback.format_exc())
-        raise ex
-    return df_in
-
-
 # PURGE !???!!!!!????
 # timeout: int = int(TIMEOUT / 60)
 # df_conditional_drop = df.drop(df[
@@ -264,7 +201,7 @@ def save_json(df: DataFrame, thermo_pro_scan_output_json_file=THERMO_PRO_SCAN_OU
 
 
 def display_schedule() -> None:
-    log.info(f'Schedule set with {len(schedule.get_jobs())} jbs:')
+    log.info(f'Schedule set with {len(schedule.get_jobs())} jobs:')
     for job in schedule.get_jobs():
         log.info(f'---> {job.__repr__()}')
 

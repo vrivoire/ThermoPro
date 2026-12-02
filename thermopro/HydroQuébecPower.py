@@ -8,16 +8,18 @@ import traceback
 from collections.abc import Iterator
 from datetime import datetime, timedelta, date
 from email.message import Message
+from email.utils import parsedate_to_datetime
 from io import StringIO
 from queue import Queue
 from time import sleep
 from typing import Any
 
 import pandas as pd
+import pytz
 from dateutil.relativedelta import relativedelta
 from hydroqc.consts import LoginStatus
 from hydroqc.contract.common import Contract
-from hydroqc.error import HydroQcHTTPError, HydroQcMFAInvalidCodeError
+from hydroqc.error import HydroQcHTTPError, HydroQcError
 from hydroqc.types import ConsumpHourlyTyping
 from hydroqc.types.consump import ConsumpHourlyResultTyping, ConsumpHourlyResultsTyping
 from hydroqc.webuser import WebUser
@@ -133,93 +135,107 @@ class HydroQuébec:
         log.info(' End get_kwh_list '.center(100, '*'))
 
     async def __login(self, web_user: WebUser) -> LoginStatus:
-        log.info('Trying to login...')
         status: str = LoginStatus.FAILED
         try:
+            log.info('Logging in with session....')
             with open(GMAIL_SESSION_PATH, "r", encoding="utf-8") as file:
                 session = json.load(file)
                 web_user.import_session_state(session)
                 status = await web_user.try_silent_login()
-                log.info(f'Logged in with session: {status}')
+                log.info(f'Logged in with SESSION: {status}')
         except FileNotFoundError:
             log.info(f"The file '{GMAIL_SESSION_PATH}' does not exist.")
         except json.JSONDecodeError as e:
             log.error(f"The file '{GMAIL_SESSION_PATH}' is a invalid JSON format at line {e.lineno}, column {e.colno}: {e.msg}")
 
-        log.info(f'Login status: {status}')
         if status is not LoginStatus.SUCCESS:
             try:
                 log.warning('Logging in with MFA....')
                 status = await web_user.login()
-                while status is LoginStatus.MFA_REQUIRED:
-                    code: str | None = self.__check_mfa_email()
-                    # code = input("Verification code (empty = send a new one): ")
-                    if code is not None and not code.strip():
-                        await web_user.request_mfa_code()
-                        continue
-                    if code is not None:
+                if status is LoginStatus.MFA_REQUIRED:
+                    mfa_code: str | None = self.__check_mfa_email()
+                    # mfa_code = input("Verification mfa_code (empty = send a new one): ")
+                    # if mfa_code is None or not mfa_code.strip():
+                    #     await web_user.request_mfa_code()
+                    #     continue
+                    if mfa_code is not None:
                         try:
-                            status = await web_user.submit_mfa_code(code)
-                        except HydroQcMFAInvalidCodeError:
-                            log.error("Code refused, try again.")
+                            status = await web_user.submit_mfa_code(mfa_code)
+                            log.info(f'Logged in with MFA: {status}')
+                        except HydroQcError as e:
+                            log.error(e)
+                            log.error(traceback.format_exc())
             except BaseException as exp:
                 log.error(exp)
                 log.error(traceback.format_exc())
                 thermopro.send_email('HydroQuébecPower ERROR', f'{exp}\n{traceback.format_exc()}')
                 raise exp
 
+        log.info(f'Login status: {status}')
         if status is not LoginStatus.SUCCESS:
-            raise RuntimeError("Login failed")
+            raise Exception(f"Login failed, status: {status}")
 
-        state = web_user.export_session_state()
         with open(GMAIL_SESSION_PATH, 'w') as f:
-            json.dump(state, f)
+            json.dump(web_user.export_session_state(), f)
 
-        log.info(f'state: {state}')
-        log.info(f'Login: {status}')
         return status
 
     def __check_mfa_email(self) -> str | None:
-
-        sleep(10)
-
-        imap = imaplib.IMAP4_SSL("imap.gmail.com")
+        mfa_code: str | None = None
+        max_count: int = 5
+        count: int = 0
         try:
-            # Connect to Gmail's IMAP server
-            imap.login(GOOGLE_EMAIL, GOOGLE_APP_PWD)
-            imap.select("INBOX")
-
-            # Search for all unread emails
-            status, messages = imap.search(None, "UNSEEN")
-            email_ids = messages[0].split()
-
-            for email_id in email_ids:
-                # Fetch the email by ID (Use '(BODY.PEEK[])' instead of '(RFC822)' to keep it unread)
-                _, msg_data = imap.fetch(email_id, "(BODY.PEEK[])")
-                for response_part in msg_data:
-                    if isinstance(response_part, tuple):
-                        msg: Message[str, str] = email.message_from_bytes(response_part[1])
-                        sender: str | None = msg.get("From")
-                        if sender is not None and 'hydro-quebec@communications.hydro.qc.ca' in sender:
-                            if msg.is_multipart():
-                                for part in msg.walk():
-                                    if part.get_content_type() == "text/plain":
-                                        parts = part.get_payload(decode=True).decode(errors="ignore").split("*")
-                                        if len(parts) > 2:
-                                            result = parts[1].replace("Code de vérification : ", "")
-                                            log.info(f"Code de vérification : {result}")
-                                            imap.store(email_id, "+FLAGS", "\\Seen")
-                                            imap.store(email_id, "+FLAGS", "\\Deleted")
-                                            imap.expunge()
-                                            return result
-
+            while mfa_code is None:
+                sleep(1)
+                count += 1
+                now: datetime = datetime.now(pytz.utc).replace(tzinfo=None)
+                log.info(f'Waiting for email... {count}/{max_count}')
+                imap = imaplib.IMAP4_SSL("imap.gmail.com")
+                imap.login(GOOGLE_EMAIL, GOOGLE_APP_PWD)
+                imap.select("INBOX")
+                status, messages = imap.search(None, "SEEN", "FROM hydro-quebec@communications.hydro.qc.ca", f'SINCE {datetime.now().strftime("%d-%b-%Y")}')
+                if status == 'OK':
+                    email_ids = messages[0].split()
+                    for email_id in email_ids:
+                        # Fetch the email by ID (Use '(BODY.PEEK[])' instead of '(RFC822)' to keep it unread)
+                        if email_id is not None:
+                            _, msg_data = imap.fetch(email_id, "(BODY.PEEK[])")
+                            for response_part in msg_data:
+                                if isinstance(response_part, tuple):
+                                    msg: Message[str, str] = email.message_from_bytes(response_part[1])
+                                    raw_date = msg.get("Date")
+                                    if raw_date:
+                                        sent_dt = parsedate_to_datetime(raw_date).astimezone(pytz.utc)
+                                        is_under_1_min = abs(now - sent_dt.replace(tzinfo=None)) < timedelta(minutes=1)
+                                        if not is_under_1_min:
+                                            break
+                                    if msg.is_multipart():
+                                        for part in msg.walk():
+                                            if part.get_content_type() == "text/plain":
+                                                parts = part.get_payload(decode=True).decode(errors="ignore").split("*")
+                                                if len(parts) > 2:
+                                                    mfa_code = parts[1].replace("Code de vérification : ", "")
+                                                    # imap.store(email_id, "+FLAGS", "\\Seen")
+                                                    imap.store(email_id, "+FLAGS", "\\Deleted")
+                                                    imap.select("Trash")
+                                                    imap.store(email_id, "+FLAGS", "\\Deleted")
+                                                    imap.expunge()
+                                                    log.info(f"Code de vérification : {mfa_code}")
+                                                    break
+                        else:
+                            log.warning(f"Email id {email_id} not found.")
+                else:
+                    log.error(f"Login failed")
+                imap.close()
+                imap.logout()
+                log.info('IMAP logout')
+                if count == max_count:
+                    return None
+            return mfa_code
         except BaseException as exp:
             log.error(exp)
             log.error(traceback.format_exc())
             raise exp
-        finally:
-            imap.close()
-            imap.logout()
 
     async def fill_kwh_dict(self, kwh_dict: dict[str, float | int | None], today_hourly_consumption: ConsumpHourlyTyping | dict[str, bool | dict[Any, Any]]):
         if today_hourly_consumption.get('success'):

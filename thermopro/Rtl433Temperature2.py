@@ -49,7 +49,7 @@ class Rtl433Temperature2:
 
             for item in ['time', 'temperature_C', 'model', 'subtype', 'id', 'channel', 'battery_ok', 'button', 'mic',
                          'humidity', 'status', 'flags', 'data', 'mod', 'noise', 'rssi', 'snr', 'freq', 'freq1',
-                         'freq2']:
+                         'freq2', 'loc']:
                 try:
                     json_rtl_433.pop(item)
                 except KeyError:
@@ -66,12 +66,10 @@ class Rtl433Temperature2:
             for freq in list(thermopro.get_sensors().keys()):
                 for sensor in thermopro.get_sensors()[freq]['sensors'].keys():
                     if thermopro.get_sensors()[freq]['sensors'][sensor] == loc:
-                        temp = json_rtl_433.get(sensors_list.get(sensor) + '_temp_' + sensor) if json_rtl_433.get(
-                            sensors_list.get(sensor) + '_temp_' + sensor) else ''
-                        hum = json_rtl_433.get(sensors_list.get(sensor) + '_humidity_' + sensor) if json_rtl_433.get(
-                            sensors_list.get(sensor) + '_humidity_' + sensor) else ''
+                        temp: float | int | str = json_rtl_433.get(f"{sensors_list.get(sensor)}_temp_{sensor}") if json_rtl_433.get(f"{sensors_list.get(sensor)}_temp_{sensor}") is not None else ''
+                        hum: float | int | str = json_rtl_433.get(f"{sensors_list.get(sensor)}_humidity_{sensor}") if json_rtl_433.get(f"{sensors_list.get(sensor)}_humidity_{sensor}") is not None else ''
                         log.info(
-                            f'>>>>>> {sensors_list[sensor]} {freq} {loc} {sensor:<{sensor_size + 1}} '
+                            f'>>>>>> {sensors_list[sensor]} {freq} {sensor:<{sensor_size + 1}} '
                             f'{temp:>6}°C'
                             f'{hum:>6}%'
                         )
@@ -115,7 +113,6 @@ class Rtl433Temperature2:
                     else:
                         data: dict = json.loads(line.strip())
                         model: str = data['model']
-                        log.info(f'Found: {model}, remain: {list(sensors.keys())}')
                         if model in sensors.keys():
                             log.info(f'>>>>>> {data.get('model')}: {data}')
                             data['loc'] = sensors.get(data.get('model'))
@@ -125,12 +122,11 @@ class Rtl433Temperature2:
 
                             self.__warn_battery(data)
                             sensors.pop(model)
-                            log.info(f'Removed: {model}')
+                            log.info(f'Found: {model}, remain: {list(sensors.keys())}')
                             json_rtl_433.update(data)
                     if len(sensors.keys()) == 0 or not self.__is_rtl_433_alive():
                         log.info(f'Done! keys: {list(sensors.keys())}, is alive: {self.__is_rtl_433_alive()}')
                         break
-
             self.__warn_not_respondig(sensors)
 
         except Exception as e:
@@ -158,15 +154,14 @@ class Rtl433Temperature2:
 
     def __is_rtl_433_alive(self) -> bool | None:
         try:
-            completed_process = subprocess.run(
+            completed_process: subprocess.CompletedProcess = subprocess.run(
                 ['tasklist', '/FI', f'IMAGENAME eq {RTL_433_EXE}', '/FO', 'csv', '/nh'],
                 capture_output=True,
                 timeout=10,
                 check=False,
-                shell=True,
-                text=True
+                shell=True
             )
-            return RTL_433_EXE in completed_process.stdout
+            return completed_process.returncode == 0
         except Exception as ex:
             log.error(ex)
             log.error(traceback.format_exc())
@@ -179,14 +174,14 @@ class Rtl433Temperature2:
                     capture_output=True,
                     timeout=10,
                     check=False,
-                    shell=True,
-                    text=True
+                    shell=True
                 )
                 if completed_process.returncode == 0:
                     log.info(f'{RTL_433_EXE} killed.')
+                elif completed_process.returncode == 128:
+                    log.info(f'{RTL_433_EXE} no such process')
                 else:
-                    log.warning(
-                        f'Return code: {completed_process.returncode}, stdout: {completed_process.stdout.replace('\n', ' ')}, stderr: {completed_process.stderr.replace('\n', ' ')}')
+                    log.warning(f'Return code: {completed_process.returncode}')
         except Exception as ex:
             log.error(ex)
             log.error(traceback.format_exc())
@@ -200,8 +195,7 @@ class Rtl433Temperature2:
                 timeout=TIMEOUT + 5,
                 encoding="utf-8",
                 check=False,
-                shell=True,
-                text=True
+                shell=True
             )
             if completed_process.returncode == 0 or completed_process.returncode == 1:
                 log.info(f'{RTL_433_EXE} stopped.')

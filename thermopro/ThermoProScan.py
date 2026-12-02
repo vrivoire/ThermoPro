@@ -57,15 +57,14 @@ class ThermoProScan:
             thread.start()
 
             for thread in threads:
-                thread.join()
+                thread.join(60 * 6)
 
             while not result_queue.empty():
                 json_data.update(result_queue.get())
 
-            sensors1: dict[str, int | float | datetime] = json_data['sensors']
-            sensors2: dict[str, int | float | datetime] = dict(sensors1)
-            sensors1.update(json_data)
-            json_result: dict[str, int | float | str | None] = self.__get_means_and_mins(sensors1)
+            sensors: dict[str, int | float | datetime] = json_data['sensors']
+            sensors.update(json_data)
+            json_result: dict[str, int | float | str | None] = self.__get_means_and_mins(sensors)
             json_data.update(json_result)
 
             kwh_dict: dict[str, float] = json_data['kwh_dict']
@@ -112,7 +111,6 @@ class ThermoProScan:
             self.set_kwh(kwh_dict, df1)
             thermopro.set_astype(df1)
             thermopro.save_json(df1)
-            thermopro.save_sensors(now, sensors2)
 
             TemperatureGraph().create_graph_temperature(show_window=False)
             EnergyGraph().create_graph_energy(show_window=False)
